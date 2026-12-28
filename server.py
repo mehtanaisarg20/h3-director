@@ -7,6 +7,9 @@ import re
 import subprocess
 import sys
 import uuid
+import time
+import urllib.request
+import urllib.error
 
 from mcp.server.fastmcp import FastMCP
 from pydantic import BaseModel, Field
@@ -15,6 +18,8 @@ HERE = Path(__file__).resolve().parent
 STATE = Path(os.environ.get('H3_MCP_STATE', HERE / 'state'))
 PYTHON = Path(os.environ.get('H3_PYTHON', HERE.parent.parent / 'experiments/environments/wangp/bin/python'))
 WORKER = HERE / 'worker.py'
+DIRECTOR = Path(os.environ.get('H3_DIRECTOR_DIR', HERE.parent))
+ADDRESS = DIRECTOR / 'runs' / 'director-address.json'
 mcp = FastMCP('H3 Director')
 
 
@@ -65,7 +70,7 @@ def h3_prepare(shots: list[Shot], cast: str = '', setting: str = '', orientation
                            seed=shot.seed, subjects=shot.subjects, scene=shot.scene, sound=shot.sound,
                            h3=dict(lines=shot.dialogue, person1=shot.speaker1, person2=shot.speaker2,
                                    language=shot.language, music=shot.music)))
-    plan = dict(model='h3', format=orientation, preset=preset, cast=cast, setting=setting,
+    plan = dict(model='h3', format='wide' if orientation == 'landscape' else 'portrait', preset=preset, cast=cast, setting=setting,
                 shots=result, audio=[], autoPrompt=False, pauseOnFlag=False, minutes=0)
     if not PYTHON.is_file():
         raise ValueError('WanGP Python environment is missing. Check the Director installation.')
@@ -83,58 +88,77 @@ def h3_prepare(shots: list[Shot], cast: str = '', setting: str = '', orientation
     return dict(draft_id=draft_id, prompts=prompts, storyboard=plan)
 
 
+def director_url():
+    def discover():
+        try:
+            info = json.loads(ADDRESS.read_text())
+            url = info['url']
+            if not re.fullmatch(r'http://127\.0\.0\.1:[0-9]+/', url):
+                return None
+            with urllib.request.urlopen(url + 'status', timeout=2) as response:
+                json.load(response)
+            return url
+        except (OSError, ValueError, KeyError):
+            return None
+    url = discover()
+    if url:
+        return url
+    subprocess.Popen([str(PYTHON), str(DIRECTOR / 'launch.py'), '--no-browser'],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
+    for _ in range(100):
+        time.sleep(.1)
+        url = discover()
+        if url:
+            return url
+    raise ValueError('Director did not start. Open Director and retry.')
+
+
+def request_director(url, path, payload=None):
+    data = json.dumps(payload).encode() if payload is not None else None
+    headers = {'Origin': url.rstrip('/'), 'X-Director': '1', 'Content-Type': 'application/json'}
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url + path, data=data, headers=headers), timeout=10) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as exc:
+        try:
+            detail = json.load(exc).get('error', str(exc))
+        except (ValueError, AttributeError):
+            detail = str(exc)
+        raise ValueError(detail) from exc
+
+
 @mcp.tool()
 def h3_render(draft_id: str) -> dict:
-    """Start an explicitly approved prepared draft. Returns a job ID."""
-    draft = STATE / 'drafts' / (valid_id(draft_id) + '.json')
-    read(draft)
+    """Submit an approved draft to Director. End the turn and do not poll automatically."""
+    draft_id = valid_id(draft_id)
+    plan = read(STATE / 'drafts' / (draft_id + '.json'))
     STATE.mkdir(parents=True, exist_ok=True)
     with (STATE / 'admission.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        url = director_url()
         jobs = STATE / 'jobs'
         jobs.mkdir(exist_ok=True)
-        for path in jobs.glob('*.json'):
-            previous = read(path)
-            if previous.get('draft_id') == draft_id and previous.get('state') == 'running':
-                try:
-                    os.kill(previous['pid'], 0)
-                    return dict(job_id=previous['job_id'], state='running')
-                except ProcessLookupError:
-                    previous.update(state='failed', error='Worker exited unexpectedly')
-                    path.write_text(json.dumps(previous))
-        job_id = uuid.uuid4().hex
-        status = jobs / (job_id + '.json')
-        state = dict(job_id=job_id, draft_id=draft_id, state='running', stage='Starting renderer')
-        status.write_text(json.dumps(state))
-        try:
-            process = subprocess.Popen([str(PYTHON), str(WORKER), 'render', str(status), str(draft)],
-                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                       stderr=(jobs / (job_id + '.log')).open('a'), start_new_session=True)
-        except OSError as exc:
-            state.update(state='failed', error=str(exc))
-            status.write_text(json.dumps(state))
-            raise ValueError(f'Unable to start renderer: {exc}') from exc
-        # Worker can update immediately, so retain its state while adding PID.
-        current = read(status)
-        current['pid'] = process.pid
-        from worker import save
-        save(status, current)
-    return dict(job_id=job_id, state=current['state'])
+        record = jobs / (draft_id + '.json')
+        current = request_director(url, 'status')
+        if record.exists():
+            prior = read(record)
+            if prior.get('director_job') == current.get('job') and current.get('state') == 'running':
+                return {'job_id': draft_id, 'state': 'running', 'director_url': url}
+        status = request_director(url, 'render', {'plan': plan, 'limit': len(plan['shots']), 'handoff': True, 'unload': False})
+        record.write_text(json.dumps({'director_job': status['job'], 'url': url}))
+    return {'job_id': draft_id, 'state': status['state'], 'director_url': url,
+            'message': 'Render submitted. End this turn and monitor in Director.'}
 
 
 @mcp.tool()
 def h3_status(job_id: str) -> dict:
-    """Get render progress, failure details or final output path."""
-    path = STATE / 'jobs' / (valid_id(job_id) + '.json')
-    state = read(path)
-    if state.get('state') == 'running' and state.get('pid'):
-        try:
-            os.kill(state['pid'], 0)
-        except ProcessLookupError:
-            state.update(state='failed', error='Worker exited unexpectedly. Check the job log.')
-            from worker import save
-            save(path, state)
-    return state
+    """Get Director progress only when explicitly requested by the user."""
+    record = read(STATE / 'jobs' / (valid_id(job_id) + '.json'))
+    current = request_director(record['url'], 'status')
+    if current.get('job') != record['director_job']:
+        raise ValueError('Director is showing a different job. Open Director for its current status.')
+    return current
 
 
 if __name__ == '__main__':

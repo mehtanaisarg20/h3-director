@@ -49,3 +49,7 @@ Drafts and job logs are stored in `state/`. Set `H3_MCP_STATE` to change the loc
 With the Director environment variables set, run `.venv/bin/python -m unittest discover -v`. Tests use synthetic stories and simulated rendering. Real GPU rendering requires a working H3 installation.
 
 The [prompting guide](h3-director/references/H3_PROMPTING.md) links to the upstream model documentation.
+
+## Director handoff
+
+The MCP submits to the local Director service. After submission, finish the agent turn and monitor in Director. Director uses `gpu-handoff.json` beside `launch.py` for its local runtime, endpoint, VRAM threshold and timeouts. Supported runtime values are `strata`, `ollama`, `command`, `cloud` and `unknown`. A command is an argument list. The local Director installation must provide this handoff support.

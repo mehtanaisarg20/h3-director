@@ -11,4 +11,4 @@ Develop a story and a shot list suited to the requested length. Describe charact
 
 Call `h3_prepare` with the shot list. Present the story, shot sequence, timing, audio and any important assumptions to the user. Wait for the user's explicit approval of this prepared draft before calling `h3_render` with its draft ID. If the user changes the plan, prepare and present a new draft and obtain approval again. Do not treat a request to draft as approval to render.
 
-Use `h3_status` to report progress, failures and the final video path when appropriate. If the GPU is busy or memory is insufficient, report the error and let the user resolve it. Never imply that prompt wording guarantees an exact generated result.
+After submitting, give one brief handoff and end the turn. Do not poll or supervise the render. Use `h3_status` only if the user explicitly asks for progress. If the GPU is busy or memory is insufficient, report the error and let the user resolve it. Never imply that prompt wording guarantees an exact generated result.
