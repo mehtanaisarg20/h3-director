@@ -1,0 +1,51 @@
+# H3 Director MCP
+
+A local MCP bridge and reusable skill for directing text based MiniMax H3 stories. Requires the existing Director renderer and its WanGP Python environment.
+
+## Installation
+
+Clone this repository and enter its directory. Create the MCP environment.
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+```
+
+Set `H3_DIRECTOR_DIR` to the directory containing Director's `director.py` and `h3_direction.py`. Set `H3_PYTHON` to the absolute path of the Python executable in its working WanGP environment. This bridge relies on the Director Python modules and their dependencies.
+
+Add this to your MCP client's configuration, replacing the example paths.
+
+```json
+{
+  "mcpServers": {
+    "h3-director": {
+      "command": "/path/to/h3-director/.venv/bin/python",
+      "args": ["/path/to/h3-director/server.py"],
+      "env": {
+        "H3_DIRECTOR_DIR": "/path/to/director",
+        "H3_PYTHON": "/path/to/wangp/bin/python"
+      }
+    }
+  }
+}
+```
+
+Copy the `h3-director` skill directory into your client's skills directory or load its Markdown instructions in your agent. Restart the client. The client must support MCP tools.
+
+Ask the agent to draft a story for H3. Review the storyboard and explicitly approve it before rendering. Approval relies on the agent following the skill. The server cannot verify conversation approval independently.
+
+## Tools
+
+- `h3_prepare` validates shots and returns a draft ID and compiled prompts.
+- `h3_render` starts a background render for an approved draft.
+- `h3_status` reports progress, errors and the output path.
+
+Shots support 4, 5 or 10 seconds. Use `text` for a fresh shot and `continue` for a previous-frame join. Dialogue uses one `1: words` or `2: words` turn per line.
+
+Drafts and job logs are stored in `state/`. Set `H3_MCP_STATE` to change the location. These files can contain private story text. Outputs use the Director installation's `runs/director/` directory. The bridge shares its GPU lock and does not unload writing models.
+
+## Tests
+
+With the Director environment variables set, run `.venv/bin/python -m unittest discover -v`. Tests use synthetic stories and simulated rendering. Real GPU rendering requires a working H3 installation.
+
+The [prompting guide](h3-director/references/H3_PROMPTING.md) links to the upstream model documentation.
