@@ -53,3 +53,17 @@ The [prompting guide](h3-director/references/H3_PROMPTING.md) links to the upstr
 ## Director handoff
 
 The MCP submits to the local Director service. After submission, finish the agent turn and monitor in Director. Director uses `gpu-handoff.json` beside `launch.py` for its local runtime, endpoint, VRAM threshold and timeouts. Supported runtime values are `strata`, `ollama`, `command`, `cloud` and `unknown`. A command is an argument list. The local Director installation must provide this handoff support.
+
+## Image references and LoRAs
+
+`h3_options` lists installed LoRAs and the local upload page. Provide an
+explicit absolute image path or the `upload:` identifier from that page for
+`first_frame` on a shot or `image` on a named character. Director's paired
+phone interface can open `/h3-upload.html` on the same address. Images are
+limited to 20 MiB and saved in the draft. Drafts and uploads are private local
+files and should not be committed.
+
+Pass character IDs in each shot's `characters` list. Omit the list to use all
+characters or use an empty list to disable them. Choose up to three `loras` by
+name with optional weight and `fade_on_sheet`. `sheet_lora_percent` defaults to
+50. Ref2VA weights must be installed for character sheets.

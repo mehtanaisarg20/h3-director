@@ -1,5 +1,7 @@
 """Local MCP bridge for the existing Director H3 renderer."""
 import fcntl
+import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -37,6 +39,52 @@ class Shot(BaseModel):
     language: str = 'English'
     music: str = ''
     seed: int = Field(default=42, ge=0, lt=2**31)
+    first_frame: str | None = None
+    characters: list[str] | None = None
+
+
+class Character(BaseModel):
+    id: str
+    name: str = ''
+    image: str
+    identity: str = ''
+    turnaround: bool = False
+
+class Lora(BaseModel):
+    name: str
+    weight: float = 1.0
+    fade_on_sheet: bool = False
+
+
+def worker_call(action, payload=None):
+    result = subprocess.run([str(PYTHON), str(WORKER), action], input=json.dumps(payload), capture_output=True, text=True, timeout=60)
+    if result.returncode:
+        lines = result.stderr.strip().splitlines()
+        raise ValueError(lines[-1] if lines else 'Director helper failed')
+    return json.loads(result.stdout)
+
+
+def image_value(ref):
+    # Only explicit paths and opaque IDs produced by the Director upload page are accepted.
+    if ref.startswith('upload:'):
+        ref = str(DIRECTOR / 'runs' / 'h3-uploads' / (valid_id(ref[7:]) + '.json'))
+        item = read(Path(ref))
+        return item['image']
+    path = Path(ref)
+    if not path.is_absolute():
+        raise ValueError('Image must be an explicit absolute path or upload ID')
+    raw = path.read_bytes()
+    if len(raw) > 20 * 1024 * 1024:
+        raise ValueError('Image exceeds 20 MiB')
+    return 'data:application/octet-stream;base64,' + base64.b64encode(raw).decode()
+
+
+@mcp.tool()
+def h3_options() -> dict:
+    """List available H3 LoRAs, reference support, and the optional Director upload page."""
+    options = worker_call('options')
+    options['upload_url'] = director_url() + 'h3-upload.html'
+    return options
 
 
 def valid_id(value):
@@ -53,39 +101,59 @@ def read(path):
 
 
 @mcp.tool()
-def h3_prepare(shots: list[Shot], cast: str = '', setting: str = '', orientation: str = 'landscape', preset: str = 'balanced') -> dict:
+def h3_prepare(shots: list[Shot], cast: str = '', setting: str = '', orientation: str = 'landscape', preset: str = 'balanced', characters: list[Character] | None = None, loras: list[Lora] | None = None, sheet_lora_percent: int = 50) -> dict:
     """Prepare text-only H3 shots and preview the exact compiled prompts. Does not render."""
     if not shots:
         raise ValueError('Provide at least one shot')
     if orientation not in ('landscape', 'portrait') or preset not in ('balanced', 'quality', 'direct768', 'cinematic', 'ultra'):
         raise ValueError('Invalid orientation or render preset')
+    characters = characters or []
+    loras = loras or []
+    if not 0 <= sheet_lora_percent <= 100 or len({c.id for c in characters}) != len(characters) or any(not c.id.strip() for c in characters):
+        raise ValueError('Invalid sheet strength or duplicate character ID')
+    refs = [dict(id=c.id, name=c.name, image=image_value(c.image), identity=c.identity, turnaround=c.turnaround) for c in characters]
+    ids = {c.id for c in characters}
     result = []
     for i, shot in enumerate(shots):
         if not shot.action.strip() or shot.seconds not in (4, 5, 10):
             raise ValueError(f'Shot {i+1} needs an action and duration of 4, 5 or 10 seconds')
-        mode = 'text' if i == 0 and shot.mode == 'continue' else shot.mode
-        if mode not in ('text', 'continue') or (i == 0 and mode != 'text'):
+        mode = 'image' if shot.first_frame else ('text' if i == 0 and shot.mode == 'continue' else shot.mode)
+        if mode not in ('text', 'continue', 'image') or (i == 0 and mode == 'continue'):
             raise ValueError(f'Shot {i+1} has an invalid opening mode')
+        if shot.characters is not None and (len(set(shot.characters)) != len(shot.characters) or any(c not in ids for c in shot.characters)):
+            raise ValueError(f'Invalid character selection for shot {i+1}')
         result.append(dict(action=shot.action, camera=shot.camera, seconds=shot.seconds, mode=mode,
                            seed=shot.seed, subjects=shot.subjects, scene=shot.scene, sound=shot.sound,
                            h3=dict(lines=shot.dialogue, person1=shot.speaker1, person2=shot.speaker2,
                                    language=shot.language, music=shot.music)))
+        if shot.first_frame:
+            result[-1]['image'] = image_value(shot.first_frame)
+        if shot.characters is not None:
+            result[-1]['sheetIds'] = shot.characters
+            result[-1]['omitSheet'] = not shot.characters
     plan = dict(model='h3', format='wide' if orientation == 'landscape' else 'portrait', preset=preset, cast=cast, setting=setting,
                 shots=result, audio=[], autoPrompt=False, pauseOnFlag=False, minutes=0)
+    if refs:
+        plan['characterSheet'] = dict(refs[0], visual=True, additional=refs[1:])
+    plan['requestedLoras'] = [x.model_dump() for x in loras]
+    plan['h3SheetLoraPercent'] = sheet_lora_percent
     if not PYTHON.is_file():
         raise ValueError('WanGP Python environment is missing. Check the Director installation.')
-    completed = subprocess.run([str(PYTHON), str(WORKER), 'prepare'], input=json.dumps(plan),
-                               capture_output=True, text=True, timeout=60)
-    if completed.returncode:
-        detail = completed.stderr.strip().splitlines()
-        raise ValueError('Could not compile H3 prompts: ' + (detail[-1] if detail else 'worker failed'))
-    prompts = json.loads(completed.stdout)
+    compiled = worker_call('prepare', plan)
+    plan = compiled['plan']
+    prompts = compiled['prompts']
     draft_id = uuid.uuid4().hex
     path = STATE / 'drafts' / (draft_id + '.json')
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open('x') as f:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'w') as f:
         json.dump(plan, f)
-    return dict(draft_id=draft_id, prompts=prompts, storyboard=plan)
+    summary = json.loads(json.dumps(plan))
+    for shot in summary['shots']:
+        if 'image' in shot: shot['image'] = '[opening image saved in draft]'
+    if summary.get('characterSheet'):
+        for c in [summary['characterSheet'], *summary['characterSheet'].get('additional', [])]: c['image'] = '[reference image saved in draft]'
+    return dict(draft_id=draft_id, prompts=prompts, storyboard=summary, effective_loras=compiled['effective_loras'], warnings=compiled['warnings'])
 
 
 def director_url():

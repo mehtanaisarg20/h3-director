@@ -44,7 +44,7 @@ class ServerTests(unittest.TestCase):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     tools = await session.list_tools()
-                    self.assertEqual({t.name for t in tools.tools}, {'h3_prepare', 'h3_render', 'h3_status'})
+                    self.assertEqual({t.name for t in tools.tools}, {'h3_options', 'h3_prepare', 'h3_render', 'h3_status'})
         asyncio.run(check())
 
 

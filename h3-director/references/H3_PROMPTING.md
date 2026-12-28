@@ -53,3 +53,13 @@ a continued shot. The local renderer handles its own frame timing.
 Recommendations above are practical guidance. The field syntax and dialogue
 tags reflect the model guide and local compiler. Director's supported durations
 are narrower than the model's general generation capabilities.
+
+## Optional reference inputs
+
+For an opening frame, describe the first motion from the supplied pose and
+setting. For a character sheet, describe the action while retaining the visual
+identity. Director adds reference numbering and retention instructions. Select
+only the character sheets needed for each shot. With both kinds of image, the
+opening frame fixes the starting composition and sheets guide identity. LoRAs
+may affect the visual result and sheet shots use a separate strength scale.
+Review the compiled prompt and effective LoRA weights before approval.
