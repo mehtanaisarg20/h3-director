@@ -10,6 +10,7 @@ import subprocess
 import sys
 import uuid
 import time
+import tempfile
 import urllib.request
 import urllib.error
 
@@ -25,7 +26,7 @@ ADDRESS = DIRECTOR / 'runs' / 'director-address.json'
 mcp = FastMCP('H3 Director')
 
 
-class Shot(BaseModel):
+class Shot(BaseModel, extra="forbid"):
     action: str = Field(description='Visible actions, in order')
     camera: str = Field(default='', description='Framing and camera movement')
     seconds: int = 5
@@ -118,6 +119,8 @@ def h3_prepare(shots: list[Shot], cast: str = '', setting: str = '', orientation
         if not shot.action.strip() or shot.seconds not in (4, 5, 10):
             raise ValueError(f'Shot {i+1} needs an action and duration of 4, 5 or 10 seconds')
         mode = 'image' if shot.first_frame else ('text' if i == 0 and shot.mode == 'continue' else shot.mode)
+        if (mode == 'image' and not shot.first_frame) or shot.first_frame == '':
+            raise ValueError(f'Shot {i+1} needs a first_frame path or upload ID')
         if mode not in ('text', 'continue', 'image') or (i == 0 and mode == 'continue'):
             raise ValueError(f'Shot {i+1} has an invalid opening mode')
         if shot.characters is not None and (len(set(shot.characters)) != len(shot.characters) or any(c not in ids for c in shot.characters)):
@@ -196,6 +199,43 @@ def request_director(url, path, payload=None):
         raise ValueError(detail) from exc
 
 
+def same_job(record, url, status):
+    return (record.get('url') == url and record.get('director_job') == status.get('job')
+            and record.get('started') is not None and record['started'] == status.get('started'))
+
+
+def reference_summary(plan):
+    sheet = plan.get('characterSheet') or {}
+    refs = [sheet, *sheet.get('additional', [])] if sheet.get('visual') else []
+    return [{'shot': i, 'first_frame': shot.get('mode') == 'image' and bool(shot.get('image')),
+             'character_sheets': sum(1 for ref in refs if not shot.get('omitSheet')
+                                     and ('sheetIds' not in shot or ref['id'] in shot['sheetIds']))}
+            for i, shot in enumerate(plan['shots'], 1)]
+
+
+@mcp.tool()
+def h3_save(draft_id: str, title: str = 'H3 project') -> dict:
+    """Save the reviewed draft as an editable Director JSON project without rendering. Title is a filename label only."""
+    draft = STATE / 'drafts' / (valid_id(draft_id) + '.json')
+    plan = read(draft)
+    folder = Path(os.environ.get('H3_PROJECTS_DIR') or Path.home() / 'Documents' / 'H3 Director').expanduser()
+    if not folder.is_absolute():
+        raise ValueError('Set H3_PROJECTS_DIR to an absolute directory')
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    label = re.sub(r'[^\w -]+', '-', title)[:48].strip(' -') or 'H3 project'
+    prefix = label + time.strftime(' %Y-%m-%d %H%M%S-')
+    output = tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', prefix=prefix,
+                                         suffix='.json', dir=folder, delete=False)
+    try:
+        with output:
+            json.dump(plan, output, ensure_ascii=False)
+    except Exception:
+        Path(output.name).unlink(missing_ok=True)
+        raise
+    return {'project_path': output.name, 'shots': len(plan['shots']),
+            'message': 'Saved without rendering. Use Open project in Director to edit this file.'}
+
+
 @mcp.tool()
 def h3_render(draft_id: str) -> dict:
     """Submit an approved draft to Director. End the turn and do not poll automatically."""
@@ -209,13 +249,13 @@ def h3_render(draft_id: str) -> dict:
         jobs.mkdir(exist_ok=True)
         record = jobs / (draft_id + '.json')
         current = request_director(url, 'status')
-        if record.exists():
-            prior = read(record)
-            if prior.get('director_job') == current.get('job') and current.get('state') == 'running':
-                return {'job_id': draft_id, 'state': 'running', 'director_url': url}
-        status = request_director(url, 'render', {'plan': plan, 'limit': len(plan['shots']), 'handoff': True, 'unload': False})
-        record.write_text(json.dumps({'director_job': status['job'], 'url': url}))
+        if record.exists() and current.get('state') == 'running' and same_job(read(record), url, current):
+            status = current
+        else:
+            status = request_director(url, 'render', {'plan': plan, 'limit': len(plan['shots']), 'handoff': True, 'unload': False})
+            record.write_text(json.dumps({'director_job': status['job'], 'url': url, 'started': status['started']}))
     return {'job_id': draft_id, 'state': status['state'], 'director_url': url,
+            'director_job': status['job'], 'submitted_references': reference_summary(plan),
             'message': 'Render submitted. End this turn and monitor in Director.'}
 
 
@@ -224,7 +264,7 @@ def h3_status(job_id: str) -> dict:
     """Get Director progress only when explicitly requested by the user."""
     record = read(STATE / 'jobs' / (valid_id(job_id) + '.json'))
     current = request_director(record['url'], 'status')
-    if current.get('job') != record['director_job']:
+    if not same_job(record, record['url'], current):
         raise ValueError('Director is showing a different job. Open Director for its current status.')
     return current
 

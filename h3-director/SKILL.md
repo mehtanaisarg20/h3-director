@@ -1,11 +1,11 @@
 ---
 name: h3-director
-description: Draft and render a story with the local MiniMax H3 Director MCP after the user approves its storyboard.
+description: Draft stories with the local MiniMax H3 Director MCP, save editable Director projects, or render approved storyboards.
 ---
 
 # H3 Director
 
-Use the H3 Director MCP tools for stories the user wants rendered with the local H3 installation. Read [H3 prompting](references/H3_PROMPTING.md) when planning shots.
+Use the H3 Director MCP tools for stories the user wants to save or render with the local H3 installation. Read [H3 prompting](references/H3_PROMPTING.md) when planning shots.
 
 Develop a story and a shot list suited to the requested length. Describe characters, setting, camera, motion, dialogue and sound clearly. Keep continuity explicit. Use `text` mode for a fresh shot and `continue` for a shot that starts from the preceding shot's last frame. The first shot starts in text mode. Shots last 4, 5 or 10 seconds.
 
@@ -19,9 +19,17 @@ what the viewer sees and how the action unfolds.
 Call `h3_prepare` with the full shot list. Show the user each returned
 `prompts` entry in full, with its shot number and duration. These previews
 contain the compiled H3 instructions. Include a brief story summary alongside
-them so the user can approve the actual prompts. Present the story, shot sequence, timing, audio and any important assumptions to the user. Wait for the user's explicit approval of this prepared draft before calling `h3_render` with its draft ID. If the user changes the plan, prepare and present a new draft and obtain approval again. Do not treat a request to draft as approval to render.
+them so the user can approve the actual prompts. Present the story, shot sequence, timing, audio and any important assumptions to the user.
 
-After submitting, give one brief handoff and end the turn. Do not poll or supervise the render. Use `h3_status` only if the user explicitly asks for progress. If the GPU is busy or memory is insufficient, report the error and let the user resolve it. Never imply that prompt wording guarantees an exact generated result.
+## Choose what happens next
+
+Ask “Render now, save an editable Director project for later, or revise the storyboard?” Wait for a clear choice. A general “looks good” alone does not select an action.
+
+- **Save project** — Call `h3_save` with the reviewed draft ID and a short story title. Report the exact returned `project_path` on the Director computer and tell the user to choose **Open project** in Director. End the turn. Saving never authorizes rendering. If saving fails or the tool is missing, explain the problem and do not render.
+- **Render now** — Only after explicit render approval, call `h3_render` with that draft ID.
+- **Revise** — Prepare and present a new draft, then ask again. If the user edits a saved file, the original draft ID still refers to the old version. Render the edited version from Director.
+
+After submitting, give one brief handoff and end the turn. When available, include the Director job number and summarize `submitted_references` for image requests. Distinguish submitted inputs from generated results. Do not poll or supervise the render. Use `h3_status` only if the user explicitly asks for progress. If the GPU is busy or memory is insufficient, report the error and let the user resolve it. Never imply that prompt wording guarantees an exact generated result.
 
 ## Optional visual references and LoRAs
 

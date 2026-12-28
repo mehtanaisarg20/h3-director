@@ -32,15 +32,19 @@ Add this to your MCP client's configuration, replacing the example paths.
 
 Copy the `h3-director` skill directory into your client's skills directory or load its Markdown instructions in your agent. Restart the client. The client must support MCP tools.
 
-Ask the agent to draft a story for H3. Review the storyboard and explicitly approve it before rendering. Approval relies on the agent following the skill. The server cannot verify conversation approval independently.
+Ask the agent to draft a story for H3. After reviewing the storyboard, choose **Render now**, **Save project**, or **Revise**. Rendering requires explicit approval. Approval relies on the agent following the skill. The server cannot verify conversation approval independently.
 
 ## Tools
 
+- `h3_options` lists installed LoRAs and reference capabilities.
 - `h3_prepare` validates shots and returns a draft ID and compiled prompts.
+- `h3_save` exports a draft ID with an optional title to a new editable JSON file without starting Director or rendering.
 - `h3_render` starts a background render for an approved draft.
 - `h3_status` reports progress, errors and the output path.
 
 Shots support 4, 5 or 10 seconds. Use `text` for a fresh shot and `continue` for a previous-frame join. Dialogue uses one `1: words` or `2: words` turn per line.
+
+Saved projects default to `~/Documents/H3 Director/` on the MCP computer. Set `H3_PROJECTS_DIR` to another absolute path to change it. In an updated Director, select the project under **Saved projects** in the story picker on the desktop or paired phone. You can also use **Open project** to select a local JSON file. If using a custom `H3_PROJECTS_DIR`, set the same absolute path for both the MCP server and Director. Edit and render from the editor. The original draft stays unchanged. Each save creates a separate private file that includes story text, embedded reference images and LoRA settings. LoRA weights still require the installed model files.
 
 Drafts and job logs are stored in `state/`. Set `H3_MCP_STATE` to change the location. These files can contain private story text. Outputs use the Director installation's `runs/director/` directory. The bridge shares its GPU lock and does not unload writing models.
 

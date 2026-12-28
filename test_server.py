@@ -35,6 +35,33 @@ class ServerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             server.h3_prepare([server.Shot(action='Walk', dialogue='hello')])
 
+    def test_save_editable_project(self):
+        folder = server.STATE / 'exports'
+        draft_id = 'a' * 32
+        draft = server.STATE / 'drafts' / (draft_id + '.json')
+        draft.parent.mkdir()
+        plan = {'model': 'h3', 'shots': [{'action': 'Wave', 'mode': 'image', 'image': 'private',
+                                        'sheetIds': ['a'], 'h3': {'lines': '1: Hello'}}],
+                'characterSheet': {'id': 'a', 'image': 'private'}, 'h3Loras': [{'file': 'style', 'weight': .8}]}
+        draft.write_text(json.dumps(plan))
+        with patch.dict(os.environ, H3_PROJECTS_DIR=str(folder)), patch.object(server, 'director_url') as launch:
+            receipt = server.h3_save(draft_id, '../../Bird')
+            path = Path(receipt['project_path'])
+            self.assertEqual(path.parent, folder)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(json.loads(path.read_text()), plan)
+            self.assertNotIn('private', json.dumps(receipt))
+            path.write_text('{}')
+            other = Path(server.h3_save(draft_id, '../../Bird')['project_path'])
+            self.assertEqual(path.read_text(), '{}')
+            self.assertEqual(json.loads(other.read_text()), plan)
+            with self.assertRaises(ValueError):
+                server.h3_save('../draft')
+            with self.assertRaises(ValueError):
+                server.h3_save('b' * 32)
+            launch.assert_not_called()
+            self.assertFalse((server.STATE / 'jobs').exists())
+
     def test_mcp_discovery(self):
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
@@ -44,7 +71,7 @@ class ServerTests(unittest.TestCase):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     tools = await session.list_tools()
-                    self.assertEqual({t.name for t in tools.tools}, {'h3_options', 'h3_prepare', 'h3_render', 'h3_status'})
+                    self.assertEqual({t.name for t in tools.tools}, {'h3_options', 'h3_prepare', 'h3_save', 'h3_render', 'h3_status'})
         asyncio.run(check())
 
 
